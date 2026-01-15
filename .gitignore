@@ -1,0 +1,8 @@
+.venv
+.env
+airflow_config.json
+test.ipynb
+logs
+config
+plugins
+__pycache__/

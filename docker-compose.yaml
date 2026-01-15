@@ -1,0 +1,141 @@
+services:
+  spark-master:
+    build: 
+      context: . 
+      dockerfile: Dockerfile.spark
+    container_name: spark-master
+    hostname: spark-master
+    env_file:
+      - .env
+    ports:
+      - "9090:8080"
+      - "7077:7077"
+    volumes:
+      - ./jobs:/opt/spark/jobs
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.master.Master
+    networks:
+      - ujjwal-network
+    healthcheck: 
+      test: ["CMD", "curl", "-f", "http://localhost:8080"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  spark-worker: 
+    build: 
+      context: . 
+      dockerfile: Dockerfile.spark
+    container_name: spark-worker
+    hostname: spark-worker
+    env_file:
+      - .env
+    environment:
+      - SPARK_WORKER_CORES=2
+      - SPARK_WORKER_MEMORY=2g
+    ports:
+      - "8081:8081"
+    volumes:
+      - ./jobs:/opt/spark/jobs
+    command: /opt/spark/bin/spark-class org.apache.spark.deploy.worker.Worker spark://spark-master:7077
+    depends_on:
+      spark-master:
+        condition: service_healthy
+    networks: 
+      - ujjwal-network
+
+  mysql:
+    image: mysql:8.0
+    container_name: mysql
+    hostname: mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${AIRFLOW_DB}
+      MYSQL_USER: ${AIRFLOW_USER}
+      MYSQL_PASSWORD: ${AIRFLOW_PASSWORD}
+    command: --default-authentication-plugin=mysql_native_password
+    ports:
+      - "3307:3306"
+    volumes:
+      - mysql_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-u", "root", "-prootpassword"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - ujjwal-network
+
+  minio: 
+    image: minio/minio:latest
+    container_name: minio
+    hostname: minio
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${MINIO_SECRET_KEY}
+    ports: 
+      - "9000:9000"
+      - "9001:9001"
+    volumes: 
+      - minio_data:/data
+    command: ["server", "/data", "--console-address", ":9001"]
+    healthcheck: 
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks: 
+      - ujjwal-network
+
+  minio-init:
+    image: minio/mc:latest
+    container_name: minio-init
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      mc alias set myminio http://minio:9000 minioadmin minioadmin123;
+      mc mb myminio/bronze --ignore-existing;
+      mc mb myminio/silver --ignore-existing;
+      echo 'Buckets created! ';
+      exit 0;
+      "
+    networks: 
+      - ujjwal-network
+
+  airflow:
+    build: 
+      context: . 
+      dockerfile: Dockerfile
+    container_name: airflow
+    env_file:
+      - .env
+    volumes: 
+      - ./dags:/opt/airflow/dags
+      - ./logs:/opt/airflow/logs
+      - ./jobs:/opt/spark/jobs
+      - ./startup.sh:/opt/airflow/startup.sh
+      - ./airflow_config.json:/opt/airflow/airflow_config.json
+    ports: 
+      - "8080:8080"
+    depends_on: 
+      mysql: 
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      spark-master:
+        condition: service_healthy
+    networks: 
+      - ujjwal-network
+    restart: unless-stopped
+
+networks:
+  ujjwal-network: 
+    driver: bridge
+
+volumes:
+  mysql_data: 
+  minio_data:
